@@ -61,6 +61,7 @@ const pageTitle = bibliography ? `${bibliography.originalTitle} — ${bibliograp
         <label>{t('speed')}<select id="speed">{playbackRates.map(value => <option value={value} selected={value === 1}>{value}×</option>)}</select></label>
         <label>{t('gap')}<select id="gap"><option value="0" selected>{t('noGap')}</option>{[0.5, 1, 2, 3].map(value => <option value={value}>{t('seconds', { count: value })}</option>)}</select></label>
         <label>{t('volume')}<input id="volume" type="range" min="0" max="1" step="0.05" value="1" /></label>
+        <label><input id="prefer-waveform" type="checkbox" />{t('preferWaveform')}</label>
       </div><p>{t('backgroundHint')}</p></div>
       <div class="playback-status"><p id="player-status" role="status" aria-live="polite"></p><audio id="audio-player" controls preload="none" aria-label={t('player')}></audio></div>
       <div class="playback-transport" role="group" aria-label={t('player')} hidden>

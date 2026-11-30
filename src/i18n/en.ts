@@ -54,7 +54,8 @@ const messages: Record<keyof typeof ja, string> = {
   playFromLabel: "Play from meaning unit {count} to the end of the article",
   playingFrom: "Playing from group {count}",
   audioSettings: "Playback speed and interval",
-  backgroundHint: "Supported browsers can play with pauses between clips in the background at 1× speed. Interval changes apply the next time you start playback.",
+  preferWaveform: "Prefer waveform adjustment in continuous playback",
+  backgroundHint: "For background playback, use the same speed for all selected languages and leave waveform priority off. Supported browsers can include pauses between clips. Interval and waveform settings apply the next time you start playback.",
   readingHint: "Open the triangle beside a sentence to read its vocabulary, usage and grammar notes.",
   description: "Personal study notes exploring expressions across languages.",
   homeCompare:

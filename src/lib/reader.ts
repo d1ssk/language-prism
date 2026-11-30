@@ -8,6 +8,7 @@ const reader = document.querySelector<HTMLElement>("#reader");
 if (reader && reader.querySelector("#audio-player")) {
   const speed = reader.querySelector<HTMLSelectElement>("#speed")!;
   const gap = reader.querySelector<HTMLSelectElement>("#gap")!;
+  const waveform = reader.querySelector<HTMLInputElement>("#prefer-waveform")!;
   const audio = reader.querySelector<HTMLAudioElement>("#audio-player")!;
   const seekBackward = reader.querySelector<HTMLButtonElement>("#seek-backward")!;
   const seekForward = reader.querySelector<HTMLButtonElement>("#seek-forward")!;
@@ -138,6 +139,7 @@ if (reader && reader.querySelector("#audio-player")) {
   const missingDurations = new Set<HTMLButtonElement>();
   let cancelDurationProbe: (() => void) | undefined;
   const adjustTempo = supportsTempoAudio();
+  let preferWaveform = false;
   let clipRequest: AbortController | undefined;
   let clipUrl: string | undefined;
   let renderedRate = 1;
@@ -157,6 +159,12 @@ if (reader && reader.querySelector("#audio-player")) {
   };
   const rateOverride = (clip: HTMLButtonElement) => clip === singleClip ? undefined : rates.get(clip.dataset.code!);
   const rateFor = (clip: HTMLButtonElement) => rateOverride(clip) ?? Number(speed.value);
+  const nativeStreamRate = () => {
+    const rate = rateFor(queue[0]);
+    if (preferWaveform && rate !== 1) return;
+    if (queue.every(clip => rateFor(clip) === rate) && tail.every(clip => rateFor(clip) === rate)) return rate;
+  };
+  const usesWaveform = () => adjustTempo && (queue.length === 1 || nativeStreamRate() === undefined);
   // Keep elapsed time and seeks in the selected queue when the media element
   // itself can only load one clip. Deliberate inter-clip pauses add no seek time.
   const queueClock = () => {
@@ -333,9 +341,10 @@ if (reader && reader.querySelector("#audio-player")) {
     const next = queue[cursor + 1];
     if (stream || !next) return;
     const rate = rateFor(next);
-    if (prefetched?.clip === next && prefetched.rate === rate) return;
+    const prepareNext = usesWaveform() && rate !== 1;
+    if (prepareNext && prefetched?.clip === next && prefetched.rate === rate) return;
     prefetched?.controller.abort();
-    prefetched = adjustTempo && rate !== 1 ? prepareClip(next, rate) : undefined;
+    prefetched = prepareNext ? prepareClip(next, rate) : undefined;
     if (prefetched) {
       const preparation = prefetched;
       void preparation.result.then(result => {
@@ -371,7 +380,7 @@ if (reader && reader.querySelector("#audio-player")) {
     waiting = false;
     const clip = queue[cursor];
     const rate = rateFor(clip);
-    const prepared = adjustTempo && rate !== 1
+    const prepared = usesWaveform() && rate !== 1
       ? prefetched?.clip === clip && prefetched.rate === rate ? prefetched : prepareClip(clip, rate)
       : undefined;
     if (prefetched !== prepared) prefetched?.controller.abort();
@@ -408,6 +417,7 @@ if (reader && reader.querySelector("#audio-player")) {
     queue = next;
     singleClip = single;
     rates = sequence.rates;
+    preferWaveform = adjustTempo && waveform.checked;
     timeline = single && !sequence.selected.has(single.dataset.code!)
       ? sequence.groups.flatMap(group => group.filter(clip => clip === single || sequence.selected.has(clip.dataset.code!)))
       : sequence.selectedGroups.flat();
@@ -417,13 +427,10 @@ if (reader && reader.querySelector("#audio-player")) {
     playingToEnd = toEnd;
     shuffled = shuffle;
     interval = Number(gap.value);
-    // A combined stream uses a single speed. Switch sources at exact clip
-    // boundaries when the queue or a possible continuation needs different speeds.
-    const streamClips = [...next, ...tail];
-    const streamRate = rateFor(next[0]);
-    const canStream = adjustTempo ? streamClips.every(clip => rateFor(clip) === 1)
-      : new Set(streamClips.map(rateOverride)).size === 1;
-    if (next.length > 1 && AudioStream.supported() && canStream) {
+    // A uniform native rate keeps one media source playing across clips while
+    // the page is in the background. Mixed rates use the per-clip path.
+    const streamRate = nativeStreamRate();
+    if (next.length > 1 && AudioStream.supported() && streamRate !== undefined) {
       const token = generation;
       showClip();
       stream = new AudioStream(audio, next.map(button => button.dataset.audio!), index => {
@@ -601,19 +608,21 @@ if (reader && reader.querySelector("#audio-player")) {
   speed.addEventListener("change", () => {
     if (!active) return;
     if (waiting) { updateSeek(); return; }
-    if (!adjustTempo) { setNativeRate(rateFor(queue[cursor])); return; }
     if (stream) {
-      const position = stream.clipPosition();
-      if (rateFor(queue[position.index]) === 1) {
-        // Other clips may inherit the new speed. Move off the combined
-        // stream so they can be processed when they play.
-        if (queue.every(clip => rateFor(clip) === 1) && tail.every(clip => rateFor(clip) === 1)) return;
+      const rate = nativeStreamRate();
+      if (rate !== undefined) {
+        setNativeRate(rate);
+        return;
       }
+      const position = stream.clipPosition();
       stream.clipDurations().forEach((duration, index) => clipDurations.set(queue[index], duration));
       stream.dispose();
       stream = undefined;
       cursor = position.index;
       void playCurrent(position.seconds);
+    } else if (!usesWaveform() && renderedRate === 1 && !loading) {
+      setNativeRate(rateFor(queue[cursor]));
+      prefetchNext();
     } else if (rateOverride(queue[cursor]) === undefined) {
       void playCurrent(loading ? sourceTime : audio.currentTime * renderedRate);
     } else if (!loading) {

@@ -96,7 +96,7 @@ export async function checkAudioStream(browser: Browser, origin: string) {
     const shuffledSrc = await shuffledAudio.getAttribute('src');
     expect(shuffledSrc).toMatch(/^blob:/);
     await expect(page.locator('#playback-progress')).toHaveText(/ランダム \(1\//);
-    await shuffledAudio.evaluate((el: HTMLAudioElement) => { el.playbackRate = 8; });
+    await shuffledAudio.evaluate((el: HTMLAudioElement) => { el.playbackRate = 2; });
     await expect.poll(() => page.locator('[aria-current="true"][data-audio]').getAttribute('data-audio-key'), { timeout: 15000 }).toBe('u002/en');
     expect(await shuffledAudio.getAttribute('src')).toBe(shuffledSrc);
     expect(await page.evaluate(() => (window as any).__streamTest.plays)).toBe(1);
@@ -184,13 +184,15 @@ export async function checkAudioStream(browser: Browser, origin: string) {
     await expect.poll(() => audio.evaluate((el: HTMLAudioElement) => el.currentTime)).toBeCloseTo(0.5, 1);
     expect(await audio.evaluate((el: HTMLAudioElement) => el.paused)).toBe(true);
 
-    // A live speed change from a paused 1× native stream preserves position.
+    // Opting in to waveform processing preserves position when a live
+    // speed change leaves a paused 1× native stream.
     await page.goto(`${origin}/ja/read/random-1/`);
+    await page.locator(".audio-settings-toggle").click();
+    await page.locator("#prefer-waveform").check();
     await page.locator("#u001 .play-unit").click();
     await expect.poll(() => audio.evaluate((el: HTMLAudioElement) => el.currentTime)).toBeGreaterThan(0.05);
     await page.locator("#toggle-playback").click();
     await audio.evaluate((el: HTMLAudioElement) => { el.currentTime = 2; });
-    await page.locator(".audio-settings-toggle").click();
     await page.locator("#speed").selectOption("0.8");
     await expect.poll(() => audio.evaluate((el: HTMLAudioElement) => el.duration)).toBeCloseTo(originalDurations[0] / 0.8, 2);
     expect(await audio.evaluate((el: HTMLAudioElement) => el.currentTime)).toBeCloseTo(2.5, 1);
@@ -199,22 +201,24 @@ export async function checkAudioStream(browser: Browser, origin: string) {
     await expect(audio).toHaveAttribute("src", /u001\/ja\.mp3$/);
     await expect.poll(() => audio.evaluate((el: HTMLAudioElement) => el.currentTime)).toBeCloseTo(2, 1);
 
-    // The gap is playable media on the same native timeline. Comparing the
-    // same two clips with and without the gap isolates its duration.
+    // Uniform non-1× playback uses the background-capable path by default.
+    // Comparing the same two clips with and without the gap isolates it.
     await page.goto(`${origin}/ja/read/random-1/`);
     await page.locator(".sequence-settings summary").click();
     for (const code of LANGUAGE_CODES.filter(code => code !== "ja" && code !== "en")) {
       await page.locator(`[data-playback-language="${code}"] input`).uncheck();
     }
+    await page.locator(".audio-settings-toggle").click();
+    await page.locator("#speed").selectOption("0.8");
     const duration = () => audio.evaluate((el: HTMLAudioElement) => el.duration);
     await page.locator("#u001 .play-unit").click();
     await expect.poll(async () => Number.isFinite(await duration())).toBe(true);
+    expect(await audio.evaluate((el: HTMLAudioElement) => el.playbackRate)).toBe(0.8);
     const withoutGap = await duration();
     await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
-    await page.locator(".audio-settings-toggle").click();
     await page.locator("#gap").selectOption("1");
     await page.locator("#u001 .play-unit").click();
-    await expect.poll(async () => (await duration()) - withoutGap).toBeCloseTo(1, 1);
+    await expect.poll(async () => ((await duration()) - withoutGap) / 0.8).toBeCloseTo(1, 1);
     const gapSrc = await audio.getAttribute("src");
     expect(gapSrc).toMatch(/^blob:/);
     const playsBeforeBoundary = await page.evaluate(() => (window as any).__streamTest.plays);
@@ -225,6 +229,23 @@ export async function checkAudioStream(browser: Browser, origin: string) {
     await expect(page.locator('[aria-current="true"][data-audio]')).toHaveAttribute("data-audio-key", "u001/en");
     await expect(audio).toHaveAttribute("src", gapSrc!);
     expect(await page.evaluate(() => (window as any).__streamTest.plays)).toBe(playsBeforeBoundary);
+    await page.locator("#speed").selectOption("0.75");
+    expect(await audio.evaluate((el: HTMLAudioElement) => el.playbackRate)).toBe(0.75);
+    await expect(audio).toHaveAttribute("src", gapSrc!);
+
+    // Browsers that cannot stream MP3 still use the original per-clip
+    // playback path at a uniform rate, even if they support waveform rendering.
+    await page.addInitScript(() => { Object.defineProperty(window, "MediaSource", { value: undefined }); });
+    await page.goto(`${origin}/ja/read/random-1/`);
+    await page.locator(".audio-settings-toggle").click();
+    await page.locator("#speed").selectOption("0.8");
+    await page.locator("#u001 .play-unit").click();
+    await expect(audio).toHaveAttribute("src", /u001\/ja\.mp3$/);
+    await expect.poll(() => audio.evaluate((el: HTMLAudioElement) => el.currentTime)).toBeGreaterThan(0.05);
+    expect(await audio.evaluate((el: HTMLAudioElement) => el.playbackRate)).toBe(0.8);
+    await audio.evaluate((el: HTMLAudioElement) => { el.currentTime = el.duration - 0.1; });
+    await expect(audio).toHaveAttribute("src", /u001\/en\.mp3$/);
+    expect(await audio.evaluate((el: HTMLAudioElement) => el.playbackRate)).toBe(0.8);
     expect(errors).toEqual([]);
   } finally { await page.close(); }
 }

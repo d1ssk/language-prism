@@ -53,7 +53,8 @@ export default {
   playFromLabel: "意味単位 {count} から記事の最後まで再生",
   playingFrom: "{count}組目から再生中",
   audioSettings: "再生速度・間隔",
-  backgroundHint: "対応ブラウザでは、1倍速のバックグラウンド連続再生でも文間の間隔を入れられます。変更は次の再生開始時に反映されます。",
+  preferWaveform: "連続再生でも波形補正を優先",
+  backgroundHint: "バックグラウンド再生では、選んだ言語を同じ速度にそろえ、波形補正の優先をオフにしてください。対応ブラウザでは文間の間隔も使えます。間隔と波形補正の設定は次の再生開始時に反映されます。",
   readingHint: "文の三角を開くと、単語・語法・文法の解説を読めます。",
   description: "複数の言語の表現を比較しながら学ぶ、個人の学習記録。",
   homeCompare:
