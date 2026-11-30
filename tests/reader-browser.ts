@@ -137,6 +137,94 @@ export async function checkAudioStream(browser: Browser, origin: string) {
     await expect.poll(() => audio.evaluate((el: HTMLAudioElement) => el.currentTime)).toBeGreaterThan(0.05);
     expect(await audio.getAttribute("src")).toMatch(/u002\/ko\.mp3$/);
     await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
+
+    // Different speeds are rendered from the original MP3 at clip boundaries.
+    await page.locator(".sequence-settings summary").click();
+    await page.locator('[data-playback-language="ja"] select').selectOption("0.8");
+    await page.locator('[data-playback-language="en"] select').selectOption("1.5");
+    const originalDurations = await page.evaluate(async () => {
+      const decoder = new OfflineAudioContext(1, 1, 48_000);
+      const durations: number[] = [];
+      for (const language of ["ja", "en"]) {
+        const url = document.querySelector<HTMLElement>(`[data-audio-key="u001/${language}"]`)!.dataset.audio!;
+        const response = await fetch(url);
+        durations.push((await decoder.decodeAudioData(await response.arrayBuffer())).duration);
+      }
+      return durations;
+    });
+    await page.locator("#u001 .play-unit").click();
+    await expect.poll(() => audio.evaluate((el: HTMLAudioElement) => el.currentTime)).toBeGreaterThan(0.05);
+    const slowed = await audio.getAttribute("src");
+    expect(slowed).toMatch(/^blob:/);
+    expect(await audio.evaluate(async (el: HTMLAudioElement) => (await fetch(el.src)).headers.get("Content-Type"))).toBe("audio/wav");
+    expect(await audio.evaluate((el: HTMLAudioElement) => el.playbackRate)).toBe(1);
+    expect(await audio.evaluate((el: HTMLAudioElement) => el.duration)).toBeCloseTo(originalDurations[0] / 0.8, 2);
+    await audio.evaluate((el: HTMLAudioElement) => { el.currentTime = el.duration - 0.1; });
+    await expect(page.locator('[aria-current="true"][data-audio]')).toHaveAttribute("data-audio-key", "u001/en");
+    await expect.poll(() => audio.getAttribute("src")).not.toBe(slowed);
+    await expect.poll(() => audio.evaluate((el: HTMLAudioElement) => el.duration)).toBeCloseTo(originalDurations[1] / 1.5, 2);
+    expect(await audio.evaluate((el: HTMLAudioElement) => el.playbackRate)).toBe(1);
+    await page.locator("#toggle-playback").click();
+    await audio.evaluate((el: HTMLAudioElement) => { el.currentTime = 1; });
+    const bar = page.locator("#playback-position");
+    const firstEnd = originalDurations[0] / 0.8;
+    await expect.poll(async () => Number(await bar.inputValue())).toBeCloseTo(firstEnd + 1, 1);
+    await page.locator("#seek-backward").click();
+    await expect(page.locator('[aria-current="true"][data-audio]')).toHaveAttribute("data-audio-key", "u001/ja");
+    await expect.poll(() => audio.evaluate((el: HTMLAudioElement) => el.currentTime)).toBeCloseTo(firstEnd - 4, 1);
+    expect(await audio.evaluate((el: HTMLAudioElement) => el.paused)).toBe(true);
+    await page.locator("#seek-forward").click();
+    await expect(page.locator('[aria-current="true"][data-audio]')).toHaveAttribute("data-audio-key", "u001/en");
+    await expect.poll(() => audio.evaluate((el: HTMLAudioElement) => el.currentTime)).toBeCloseTo(1, 1);
+    await bar.evaluate((el: HTMLInputElement) => {
+      el.value = "0.5";
+      el.dispatchEvent(new Event("input"));
+    });
+    await expect(page.locator('[aria-current="true"][data-audio]')).toHaveAttribute("data-audio-key", "u001/ja");
+    await expect.poll(() => audio.evaluate((el: HTMLAudioElement) => el.currentTime)).toBeCloseTo(0.5, 1);
+    expect(await audio.evaluate((el: HTMLAudioElement) => el.paused)).toBe(true);
+
+    // A live speed change from a paused 1× native stream preserves position.
+    await page.goto(`${origin}/ja/read/random-1/`);
+    await page.locator("#u001 .play-unit").click();
+    await expect.poll(() => audio.evaluate((el: HTMLAudioElement) => el.currentTime)).toBeGreaterThan(0.05);
+    await page.locator("#toggle-playback").click();
+    await audio.evaluate((el: HTMLAudioElement) => { el.currentTime = 2; });
+    await page.locator(".audio-settings-toggle").click();
+    await page.locator("#speed").selectOption("0.8");
+    await expect.poll(() => audio.evaluate((el: HTMLAudioElement) => el.duration)).toBeCloseTo(originalDurations[0] / 0.8, 2);
+    expect(await audio.evaluate((el: HTMLAudioElement) => el.currentTime)).toBeCloseTo(2.5, 1);
+    expect(await audio.evaluate((el: HTMLAudioElement) => el.paused)).toBe(true);
+    await page.locator("#speed").selectOption("1");
+    await expect(audio).toHaveAttribute("src", /u001\/ja\.mp3$/);
+    await expect.poll(() => audio.evaluate((el: HTMLAudioElement) => el.currentTime)).toBeCloseTo(2, 1);
+
+    // The gap is playable media on the same native timeline. Comparing the
+    // same two clips with and without the gap isolates its duration.
+    await page.goto(`${origin}/ja/read/random-1/`);
+    await page.locator(".sequence-settings summary").click();
+    for (const code of LANGUAGE_CODES.filter(code => code !== "ja" && code !== "en")) {
+      await page.locator(`[data-playback-language="${code}"] input`).uncheck();
+    }
+    const duration = () => audio.evaluate((el: HTMLAudioElement) => el.duration);
+    await page.locator("#u001 .play-unit").click();
+    await expect.poll(async () => Number.isFinite(await duration())).toBe(true);
+    const withoutGap = await duration();
+    await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
+    await page.locator(".audio-settings-toggle").click();
+    await page.locator("#gap").selectOption("1");
+    await page.locator("#u001 .play-unit").click();
+    await expect.poll(async () => (await duration()) - withoutGap).toBeCloseTo(1, 1);
+    const gapSrc = await audio.getAttribute("src");
+    expect(gapSrc).toMatch(/^blob:/);
+    const playsBeforeBoundary = await page.evaluate(() => (window as any).__streamTest.plays);
+    const middleOfGap = originalDurations[0] + 0.45;
+    await audio.evaluate((el: HTMLAudioElement, time) => { el.currentTime = time; }, middleOfGap);
+    await expect.poll(async () => Number(await bar.inputValue())).toBeGreaterThan(middleOfGap - 0.1);
+    await expect(page.locator('[aria-current="true"][data-audio]')).toHaveAttribute("data-audio-key", "u001/ja");
+    await expect(page.locator('[aria-current="true"][data-audio]')).toHaveAttribute("data-audio-key", "u001/en");
+    await expect(audio).toHaveAttribute("src", gapSrc!);
+    expect(await page.evaluate(() => (window as any).__streamTest.plays)).toBe(playsBeforeBoundary);
     expect(errors).toEqual([]);
   } finally { await page.close(); }
 }
@@ -239,6 +327,7 @@ export async function checkReader(browser: Browser, origin: string, mode: string
   await context.addInitScript(() => {
     // This context verifies the per-clip fallback independently of MSE.
     Object.defineProperty(window, "MediaSource", { value: undefined });
+    Object.defineProperty(window, "OfflineAudioContext", { value: undefined });
     const state = {
       played: [] as string[], reject: false,
       actions: {} as Record<string, () => void>,
@@ -538,6 +627,59 @@ export async function checkReader(browser: Browser, origin: string, mode: string
       expect((await played()).at(-1)).toBe(`u003/${languages[0]}`);
       await mock.evaluate(() => (window as any).__mediaTest.actions.stop());
     }
+    await mock.goto(`${origin}/ja/read/random-1/`);
+
+    // The page controls apply to groups and article queues, while a direct
+    // sentence play remains available even when its language is unchecked.
+    await mock.locator(".sequence-settings summary").click();
+    const languages = mock.locator("#playback-languages li");
+    for (const code of LANGUAGE_CODES.filter(code => code !== "en" && code !== "ja")) {
+      await mock.locator(`[data-playback-language="${code}"]`).getByRole("checkbox").uncheck();
+    }
+    const english = mock.locator('[data-playback-language="en"]');
+    const japanese = mock.locator('[data-playback-language="ja"]');
+    await japanese.scrollIntoViewIfNeeded();
+    const englishHandle = (await english.locator(".language-drag-handle").boundingBox())!;
+    const japaneseHandle = (await japanese.locator(".language-drag-handle").boundingBox())!;
+    await mock.mouse.move(englishHandle.x + englishHandle.width / 2, englishHandle.y + englishHandle.height / 2);
+    await mock.mouse.down();
+    await mock.mouse.move(japaneseHandle.x + japaneseHandle.width / 2, japaneseHandle.y + japaneseHandle.height / 4, { steps: 6 });
+    await mock.mouse.up();
+    await expect(languages.first()).toHaveAttribute("data-playback-language", "en");
+    await english.locator('[data-move="down"]').press("Enter");
+    await expect(languages.first()).toHaveAttribute("data-playback-language", "ja");
+    await english.locator('[data-move="up"]').press("Enter");
+    await expect(languages.first()).toHaveAttribute("data-playback-language", "en");
+    await english.locator("select").selectOption("1.5");
+    await japanese.locator("select").selectOption("0.75");
+    await expect(mock.locator("#play-all")).toContainText(`(${work.units.length * 2}件)`);
+    const playbackRate = () => mock.locator("#audio-player").evaluate((el: HTMLAudioElement) => el.playbackRate);
+    await mock.locator("#u002 .play-unit").click();
+    expect(await played()).toEqual(["u002/en"]);
+    expect(await playbackRate()).toBe(1.5);
+    await japanese.locator("select").selectOption("2");
+    await mock.locator("#continue-to-end").click();
+    await ended();
+    expect(await played()).toEqual(["u002/en", "u002/ja"]);
+    expect(await playbackRate()).toBe(0.75);
+    await ended();
+    expect((await played()).at(-1)).toBe("u003/en");
+    await mock.locator("#play-all").click();
+    expect((await played()).at(-1)).toBe("u001/en");
+    await ended();
+    expect((await played()).at(-1)).toBe("u001/ja");
+    expect(await playbackRate()).toBe(2);
+    await mock.locator("#u002 .play-from").click();
+    expect((await played()).at(-1)).toBe("u002/en");
+    await english.getByRole("checkbox").uncheck();
+    await japanese.getByRole("checkbox").uncheck();
+    await expect(mock.locator("#sequence-empty")).toBeVisible();
+    await expect(mock.locator("#play-all")).toBeDisabled();
+    await expect(mock.locator("#u002 .play-unit")).toBeDisabled();
+    await expect(mock.locator("#u002 .play-from")).toBeDisabled();
+    await mock.locator('[data-audio-key="u002/ja"]').click();
+    expect((await played()).at(-1)).toBe("u002/ja");
+    expect(await playbackRate()).toBe(1);
     await mock.goto(`${origin}/ja/read/random-1/`);
 
     // Omit just one audio reference in a fresh document; missing clips must be skipped.

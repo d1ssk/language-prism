@@ -1,3 +1,5 @@
+import { mp3Silence } from "./mp3-silence";
+
 // Keep the media element playing across MP3 boundaries. Only a small window is
 // buffered; long articles must not be decoded or downloaded entirely up front.
 export class AudioStream {
@@ -9,6 +11,7 @@ export class AudioStream {
   private controller = new AbortController();
   private url = URL.createObjectURL(this.source);
   private buffer?: SourceBuffer;
+  private starts: number[] = [];
   private ends: number[] = [];
   private next = 0;
   private current = -1;
@@ -20,6 +23,7 @@ export class AudioStream {
     private urls: string[],
     private onClip: (index: number) => void,
     private onError: () => void,
+    private gap: number,
   ) {
     const { signal } = this.controller;
     this.source.addEventListener("sourceopen", () => {
@@ -57,12 +61,26 @@ export class AudioStream {
     void this.pump();
   }
 
+  clipPosition() {
+    const time = this.audio.currentTime;
+    const index = this.ends.findIndex(end => end > time);
+    const clip = index < 0 ? Math.max(0, this.ends.length - 1) : index;
+    return { index: clip, seconds: Math.max(0, time - (this.starts[clip] ?? 0)) };
+  }
+
+  clipDurations() {
+    return this.ends.map((end, index) => end - this.starts[index]);
+  }
+
   private fail() {
     if (!this.controller.signal.aborted) this.onError();
   }
 
   private updateClip() {
-    const index = this.ends.findIndex(end => end > this.audio.currentTime);
+    const time = this.audio.currentTime;
+    let index = this.ends.findIndex(end => end > time);
+    // Keep the prior sentence highlighted until the next voice begins.
+    if (index > 0 && time < this.starts[index]) index--;
     if (index >= 0 && index !== this.current) {
       this.current = index;
       this.onClip(index);
@@ -118,10 +136,16 @@ export class AudioStream {
         // Explicit offsets also let a seek refill audio already evicted from
         // memory. Setting timestampOffset reopens an ended MediaSource.
         buffer.timestampOffset = end;
+        if (this.next > 0 && this.gap > 0) {
+          const silence = mp3Silence(bytes, this.gap);
+          await this.update(() => buffer.appendBuffer(silence));
+        }
+        const start = buffer.timestampOffset;
         await this.update(() => buffer.appendBuffer(bytes));
         if (!buffer.buffered.length) throw new Error("Empty audio buffer");
         const appendedEnd = buffer.timestampOffset;
-        if (appendedEnd <= end) throw new Error("Audio timeline did not advance");
+        if (appendedEnd <= start) throw new Error("Audio timeline did not advance");
+        this.starts[this.next] = start;
         this.ends[this.next] = appendedEnd;
         this.next++;
         this.updateClip();

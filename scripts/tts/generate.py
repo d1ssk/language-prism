@@ -75,7 +75,7 @@ def atomic_json(path, value):
 
 
 def register_audio(plan, job):
-    if plan['backend'] == 'mock':
+    if plan['backend'] == 'mock' or plan.get('preview'):
         return
     file = Path(plan['contentPath'])
     content = json.loads(file.read_text())
@@ -87,10 +87,13 @@ def register_audio(plan, job):
 
 
 def run(plan):
+    tempo = plan['params'].get('tempo', 1)
+    tempo_filter = ['-af', f'atempo={tempo}'] if tempo != 1 else []
     for job in plan['jobs']:
         if job['language'] not in LANGUAGES:
             raise ValueError('未対応言語')
     if plan['dryRun']:
+        print(f'出力速度: {tempo}×')
         for index, job in enumerate(plan['jobs'], 1):
             print(f"[{index}/{len(plan['jobs'])}] {job['unit']}/{job['language']}: {job['text']} -> {job['output']}")
         print('DRY RUN: モデル・参照音声・キャッシュの確認と生成は実行していません。実行時に変更を判定します。')
@@ -129,7 +132,8 @@ def run(plan):
                 wav, mp3 = Path(folder) / 'audio.wav', Path(folder) / 'audio.mp3'
                 backend.generate(job, wav, plan['params'], plan['reference'])
                 subprocess.run([executable, '-hide_banner', '-loglevel', 'error', '-nostdin', '-y', '-i', str(wav),
-                                '-codec:a', 'libmp3lame', '-b:a', '192k', '-map_metadata', '-1', str(mp3)], check=True)
+                                *tempo_filter, '-codec:a', 'libmp3lame', '-b:a', '192k', '-map_metadata', '-1',
+                                str(mp3)], check=True)
                 if mp3.stat().st_size == 0:
                     raise ValueError('MP3が空です')
                 metadata = {'backend': plan['backend'], 'mock': plan['backend'] == 'mock', 'model': plan['model'],

@@ -24,6 +24,9 @@ class PipelineTests(unittest.TestCase):
             for change in [('model-b', 'voice-a', '1'), ('model-a', 'voice-b', '1'), ('model-a', 'voice-a', '2')]:
                 self.assertNotEqual(original, generate.fingerprint(p, job, *change))
             self.assertNotEqual(original, generate.fingerprint(p, dict(job, text='こんばんは。'), 'model-a', 'voice-a', '1'))
+            p['params']['tempo'] = 0.8
+            self.assertNotEqual(original, generate.fingerprint(p, job, 'model-a', 'voice-a', '1'))
+            del p['params']['tempo']
             p['params']['seed'] = 43
             self.assertNotEqual(original, generate.fingerprint(p, job, 'model-a', 'voice-a', '1'))
 
@@ -61,6 +64,27 @@ class PipelineTests(unittest.TestCase):
             with patch.object(generate, 'model_snapshot', side_effect=AssertionError('no load')):
                 self.assertEqual(generate.run(p), 0)
             self.assertEqual(list(Path(directory).iterdir()), [])
+
+    def test_preview_uses_requested_tempo_without_registering_audio(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            plan = self.plan(root)
+            plan.update(backend='mlx', preview=True, reference=str(root / 'reference.wav'))
+            plan['params']['tempo'] = 0.8
+            (root / 'reference.wav').write_bytes(b'reference')
+
+            def convert(args, **kwargs):
+                self.assertEqual(args[args.index('-af') + 1], 'atempo=0.8')
+                Path(args[-1]).write_bytes(b'preview')
+
+            with patch.object(generate, 'model_snapshot', return_value=directory), \
+                 patch.object(generate.importlib.metadata, 'version', return_value='test'), \
+                 patch.object(generate, 'create_backend', return_value=MockBackend()), \
+                 patch.object(generate, 'ffmpeg_executable', return_value='ffmpeg'), \
+                 patch.object(generate.subprocess, 'run', side_effect=convert):
+                self.assertEqual(generate.run(plan), 0)
+            manifest = json.loads((root / 'ja.mp3.json').read_text())
+            self.assertEqual(manifest['parameters']['tempo'], 0.8)
 
 
 if __name__ == '__main__':

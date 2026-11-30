@@ -18,6 +18,8 @@ const { values } = parseArgs({
     seed: { type: "string", default: "42" },
     "max-tokens": { type: "string", default: "1000" },
     temperature: { type: "string", default: "0.8" },
+    tempo: { type: "string", default: "1" },
+    preview: { type: "boolean" },
     force: { type: "boolean" },
     "dry-run": { type: "boolean" },
   },
@@ -27,6 +29,11 @@ if (!["public", "private"].includes(values.scope!))
   throw new Error("--scope public|private");
 if (!["mlx", "torch", "mock"].includes(values.backend!))
   throw new Error("--backend mlx|torch|mock");
+if (values.preview && values.scope !== "public")
+  throw new Error("--preview は公開教材専用です");
+const tempo = Number(values.tempo);
+if (!Number.isFinite(tempo) || tempo < 0.5 || tempo > 2)
+  throw new Error("--tempo は0.5から2の範囲で指定してください");
 const languages = values.lang ? values.lang.split(",") : LANGUAGE_CODES;
 if (
   languages.some(
@@ -49,11 +56,14 @@ const units = values.unit
   ? work.units.filter((unit) => unit.id === values.unit)
   : work.units;
 if (!units.length) throw new Error("指定されたunitがありません");
+const outputStorage = values.backend === "mock" || values.preview ? ROOT : storage;
 const outputRoot =
   values.backend === "mock"
     ? path.join(ROOT, ".cache/tts-mock", values.scope!)
-    : path.join(storage, values.scope === "public" ? "media/public" : "media");
-noSymlink(values.backend === "mock" ? ROOT : storage, outputRoot);
+    : values.preview
+      ? path.join(ROOT, ".cache/tts-preview")
+      : path.join(storage, values.scope === "public" ? "media/public" : "media");
+noSymlink(outputStorage, outputRoot);
 const jobs = units.flatMap((unit) =>
   LANGUAGE_CODES.filter((code) => languages.includes(code)).flatMap((code) => {
     const entry = unit.languages[code];
@@ -66,8 +76,8 @@ const jobs = units.flatMap((unit) =>
     if (!text) throw new Error(`${unit.id}/ja: 日本語の ttsText が必要です`);
     const relative = `${work.type}/${work.id}/${unit.id}/${code}.mp3`;
     const output = path.join(outputRoot, relative);
-    noSymlink(values.backend === "mock" ? ROOT : storage, output);
-    noSymlink(values.backend === "mock" ? ROOT : storage, `${output}.json`);
+    noSymlink(outputStorage, output);
+    noSymlink(outputStorage, `${output}.json`);
     return [{ unit: unit.id, language: code, text, relative, output }];
   }),
 );
@@ -76,6 +86,7 @@ const params = {
   seed: Number(values.seed),
   max_tokens: Number(values["max-tokens"]),
   temperature: Number(values.temperature),
+  ...(tempo === 1 ? {} : { tempo }),
 };
 if (
   !Number.isSafeInteger(params.seed) ||
@@ -118,6 +129,7 @@ const plan = {
   contentPath: path.join(contentRoot, work.type, work.id, "content.json"),
   jobs,
   force: !!values.force,
+  preview: !!values.preview,
   dryRun: !!values["dry-run"],
 };
 const result = spawnSync(python, [path.join(ROOT, "scripts/tts/generate.py")], {

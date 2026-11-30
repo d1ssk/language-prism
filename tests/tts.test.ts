@@ -30,6 +30,9 @@ test("TTS CLI passes hiragana and an explicit language without loading the model
         "u001",
         "--lang",
         "ja",
+        "--tempo",
+        "0.8",
+        "--preview",
         "--dry-run",
       ],
       { cwd: ROOT, encoding: "utf8" },
@@ -37,6 +40,8 @@ test("TTS CLI passes hiragana and an explicit language without loading the model
     assert.equal(run.status, 0, run.stderr);
     assert.match(run.stdout, /しけんです/);
     assert.match(run.stdout, /u001\/ja/);
+    assert.match(run.stdout, /0\.8×/);
+    assert.match(run.stdout, /\.cache\/tts-preview\//);
     assert.match(run.stdout, /DRY RUN/);
   } finally {
     fs.rmSync(path.join(ROOT, "content/public/practical", id), {
